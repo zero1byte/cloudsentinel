@@ -73,6 +73,10 @@ TABLES: list[tuple[str, str]] = [
             analyzed_signature TEXT,                           -- RAG worker sets this after analysis
             analysis_status    TEXT NOT NULL DEFAULT 'pending'
                                CHECK (analysis_status IN ('pending','running','done','failed')),
+            analysis_started_at TIMESTAMPTZ,
+            analysis_attempts  INT NOT NULL DEFAULT 0,
+            analysis_next_attempt_at TIMESTAMPTZ,
+            analysis_error     TEXT,
             analysis           JSONB,                          -- validated LLM output
             analysis_raw       TEXT,                           -- raw LLM response (debugging)
             analyst_feedback   TEXT,
@@ -112,12 +116,18 @@ TABLES: list[tuple[str, str]] = [
     """),
     ("attack_knowledge", """
         CREATE TABLE IF NOT EXISTS attack_knowledge (
-            id            SERIAL PRIMARY KEY,
-            technique_id  TEXT,
-            tactic        TEXT,
-            name          TEXT,
-            content       TEXT,
-            embedding     vector(1024)
+        id              BIGSERIAL PRIMARY KEY,
+        chunk_key       TEXT NOT NULL UNIQUE,
+        source_name     TEXT NOT NULL,
+        source_version  TEXT NOT NULL,
+        source_url      TEXT NOT NULL,
+        technique_id    TEXT,
+        tactic          TEXT,
+        name            TEXT NOT NULL,
+        chunk_index     INT NOT NULL,
+        content         TEXT NOT NULL,
+        embedding_model TEXT NOT NULL,
+        embedding       vector(1024)
         )
     """),
 ]
@@ -134,6 +144,10 @@ MIGRATIONS = [
     "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS analyzed_signature TEXT",
     "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS analysis_status TEXT NOT NULL DEFAULT 'pending' "
     "CHECK (analysis_status IN ('pending','running','done','failed'))",
+    "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS analysis_started_at TIMESTAMPTZ",
+    "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS analysis_attempts INT NOT NULL DEFAULT 0",
+    "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS analysis_next_attempt_at TIMESTAMPTZ",
+    "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS analysis_error TEXT",
     "ALTER TABLE incidents ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()",
     """DO $$ BEGIN
          IF EXISTS (SELECT 1 FROM information_schema.columns
@@ -172,6 +186,20 @@ MIGRATIONS = [
              FOREIGN KEY (incident_id) REFERENCES incidents(id) ON DELETE SET NULL;
          END IF;
        END $$""",
+]
+
+RAG_MIGRATIONS = [
+    "ALTER TABLE attack_knowledge ADD COLUMN IF NOT EXISTS chunk_key TEXT",
+    "ALTER TABLE attack_knowledge ADD COLUMN IF NOT EXISTS source_name TEXT NOT NULL DEFAULT 'mitre-attack-enterprise'",
+    "ALTER TABLE attack_knowledge ADD COLUMN IF NOT EXISTS source_version TEXT NOT NULL DEFAULT 'legacy'",
+    "ALTER TABLE attack_knowledge ADD COLUMN IF NOT EXISTS source_url TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE attack_knowledge ADD COLUMN IF NOT EXISTS chunk_index INT NOT NULL DEFAULT 0",
+    "ALTER TABLE attack_knowledge ADD COLUMN IF NOT EXISTS embedding_model TEXT NOT NULL DEFAULT 'legacy'",
+    "UPDATE attack_knowledge SET chunk_key = 'legacy-' || id::text WHERE chunk_key IS NULL",
+    "ALTER TABLE attack_knowledge ALTER COLUMN chunk_key SET NOT NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_attack_knowledge_chunk_key ON attack_knowledge (chunk_key)",
+    "CREATE INDEX IF NOT EXISTS idx_attack_knowledge_vec "
+    "ON attack_knowledge USING hnsw (embedding vector_cosine_ops)",
 ]
 
 INDEXES = [
@@ -252,6 +280,10 @@ def ensure_database_ready(dsn: str | None = None) -> psycopg.Connection:
         for stmt in MIGRATIONS:                      # upgrade tables from older versions
             cur.execute(stmt)
         log.info("migrations applied (%d statements, all idempotent)", len(MIGRATIONS))
+
+        if has_vector:
+            for stmt in RAG_MIGRATIONS:
+                cur.execute(stmt)
 
         for stmt in INDEXES:
             if "attack_knowledge" in stmt and not has_vector:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..config import Settings
-from detection.rules import cloudtrail, ec2, vpc
+from . import cloudtrail, ec2, vpc
 from .base import EventRule, Rule, ThresholdRule
 
 

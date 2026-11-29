@@ -4,3 +4,5 @@ __pycache__/
 node_modules/
 frontend/dist/
 credentials.json
+backend/detection/enterprise-attack.json
+.env.example

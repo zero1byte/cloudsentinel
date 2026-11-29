@@ -67,6 +67,7 @@ import sys
 import time
 from collections import Counter
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Iterable, Iterator, Optional
 from urllib.parse import unquote_plus
 
@@ -244,9 +245,17 @@ SYSLOG_RE = re.compile(
     r"(?P<host>\S+)\s+(?P<proc>[^:\[]+)(?:\[(?P<pid>\d+)\])?:\s+(?P<msg>.*)$"
 )
 AUTH_FAIL_RE = re.compile(
-    r"(?:Failed password|Invalid user|authentication failure).*?(?:from|by)\s+(?P<ip>[\d.]+)?"
+    r"(?:Failed password|Invalid user|authentication failure).*?(?:from|by)\s+(?P<ip>[\da-fA-F:.]+)?",
+    re.I,
 )
 SUDO_RE = re.compile(r"(?P<user>\S+)\s*:\s+.*?COMMAND=(?P<cmd>.*)")
+NGINX_ACCESS_RE = re.compile(
+    r'^(?P<ip>\S+)\s+\S+\s+\S+\s+\[(?P<timestamp>[^\]]+)\]\s+"(?P<request>[^"]*)"\s+'
+    r'(?P<status>\d{3})(?:\s|$)'
+)
+SSH_SUCCESS_RE = re.compile(r"\b(?:Accepted (?:password|publickey)|session opened for user)\b", re.I)
+EC2_INSTANCE_RE = re.compile(r"(?:^|/)(i-[0-9a-f]{8,17})(?:/|$)", re.I)
+EC2_SERVICE_RE = re.compile(r"cloudsentinel_ec2_([^/]+)", re.I)
 
 
 def parse_ec2_log_line(line: str, s3_key: str) -> Optional[NormalizedEvent]:
@@ -287,6 +296,262 @@ def parse_ec2_log_line(line: str, s3_key: str) -> Optional[NormalizedEvent]:
     )
 
 
+def _ec2_object_context(s3_key: str) -> tuple[Optional[str], Optional[str]]:
+    instance = EC2_INSTANCE_RE.search(s3_key)
+    service = EC2_SERVICE_RE.search(s3_key)
+    return (
+        instance.group(1) if instance else None,
+        service.group(1).lower() if service else None,
+    )
+
+
+def _parse_event_timestamp(value: object) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, (int, float)):
+        epoch = value / 1000 if value > 100_000_000_000 else value
+        try:
+            parsed = datetime.fromtimestamp(epoch, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    elif isinstance(value, str):
+        parsed = None
+        for date_format in (
+            None,
+            "%d/%b/%Y:%H:%M:%S %z",
+            "%Y-%m-%d %H:%M:%S",
+        ):
+            try:
+                parsed = (
+                    datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    if date_format is None
+                    else datetime.strptime(value, date_format)
+                )
+                break
+            except ValueError:
+                continue
+        if parsed is None:
+            return None
+    else:
+        return None
+
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _record_value(record: dict, *keys: str) -> object:
+    for key in keys:
+        value = record.get(key)
+        if value is not None and value != "":
+            return value
+    return None
+
+
+def _normalize_ec2_message(
+    message: str,
+    s3_key: str,
+    instance_id: Optional[str],
+    service: Optional[str],
+    timestamp: Optional[datetime] = None,
+    source_ip: Optional[str] = None,
+    record: Optional[dict] = None,
+) -> NormalizedEvent:
+    parsed = parse_ec2_log_line(message, s3_key)
+    if parsed:
+        raw = {**parsed.raw, "ec2_record": record} if record else parsed.raw
+        return NormalizedEvent(
+            source=parsed.source,
+            timestamp=parsed.timestamp,
+            event_action=parsed.event_action,
+            event_outcome=parsed.event_outcome,
+            user_name=parsed.user_name,
+            source_ip=source_ip or parsed.source_ip,
+            instance_id=instance_id or parsed.instance_id,
+            raw=raw,
+            s3_key=s3_key,
+        )
+
+    nginx = NGINX_ACCESS_RE.match(message)
+    if nginx:
+        status = int(nginx.group("status"))
+        raw = {"ec2_record": record, "nginx_access": message} if record else {"nginx_access": message}
+        return NormalizedEvent(
+            source="ec2",
+            timestamp=_parse_event_timestamp(nginx.group("timestamp")) or timestamp or datetime.now(timezone.utc),
+            event_action="nginx_access",
+            event_outcome="failure" if status >= 400 else "success",
+            source_ip=source_ip or nginx.group("ip"),
+            instance_id=instance_id,
+            raw=raw,
+            s3_key=s3_key,
+        )
+
+    auth_failure = AUTH_FAIL_RE.search(message)
+    if auth_failure:
+        raw = {"ec2_record": record, "message": message} if record else {"message": message}
+        return NormalizedEvent(
+            source="ec2",
+            timestamp=timestamp or datetime.now(timezone.utc),
+            event_action="auth_failure",
+            event_outcome="failure",
+            source_ip=source_ip or auth_failure.group("ip"),
+            instance_id=instance_id,
+            raw=raw,
+            s3_key=s3_key,
+        )
+
+    if SSH_SUCCESS_RE.search(message):
+        raw = {"ec2_record": record, "message": message} if record else {"message": message}
+        return NormalizedEvent(
+            source="ec2",
+            timestamp=timestamp or datetime.now(timezone.utc),
+            event_action="ssh_login",
+            event_outcome="success",
+            source_ip=source_ip,
+            instance_id=instance_id,
+            raw=raw,
+            s3_key=s3_key,
+        )
+
+    raw = {"ec2_record": record, "message": message} if record else {"message": message}
+    return NormalizedEvent(
+        source="ec2",
+        timestamp=timestamp or datetime.now(timezone.utc),
+        event_action="nginx_access" if service and "nginx" in service else "ec2_log",
+        event_outcome="unknown",
+        source_ip=source_ip,
+        instance_id=instance_id,
+        raw=raw,
+        s3_key=s3_key,
+    )
+
+
+def _normalize_ec2_json_record(
+    record: object,
+    s3_key: str,
+    instance_id: Optional[str],
+    service: Optional[str],
+) -> Iterator[NormalizedEvent]:
+    if isinstance(record, list):
+        for item in record:
+            yield from _normalize_ec2_json_record(item, s3_key, instance_id, service)
+        return
+
+    if isinstance(record, str):
+        for line in record.splitlines():
+            if line.strip():
+                yield _normalize_ec2_message(line, s3_key, instance_id, service)
+        return
+
+    if not isinstance(record, dict):
+        return
+
+    for collection_key in ("Records", "records", "events", "logEvents", "logs"):
+        items = record.get(collection_key)
+        if isinstance(items, list):
+            for item in items:
+                yield from _normalize_ec2_json_record(item, s3_key, instance_id, service)
+            return
+
+    event_time = _parse_event_timestamp(
+        _record_value(record, "timestamp", "@timestamp", "time", "datetime", "eventTime", "time_local")
+    )
+    event_ip = _record_value(
+        record, "source_ip", "sourceIp", "remote_addr", "remoteAddress", "client_ip", "clientIp", "srcaddr"
+    )
+    message = _record_value(record, "message", "log", "line", "msg", "log_message")
+    if isinstance(message, (dict, list)):
+        yield from _normalize_ec2_json_record(message, s3_key, instance_id, service)
+        return
+    if isinstance(message, str):
+        event = _normalize_ec2_message(
+            message, s3_key, instance_id, service, event_time,
+            str(event_ip) if event_ip is not None else None, record,
+        )
+        if event.event_action == "nginx_access" and event.event_outcome == "unknown":
+            status_value = _record_value(record, "status", "status_code", "statusCode")
+            try:
+                status = int(status_value) if status_value is not None else None
+            except (TypeError, ValueError):
+                status = None
+            if status is not None:
+                event = event.model_copy(
+                    update={"event_outcome": "failure" if status >= 400 else "success"}
+                )
+        yield event
+        return
+
+    request = _record_value(record, "request", "request_uri", "requestUri", "httpRequest")
+    status_value = _record_value(record, "status", "status_code", "statusCode")
+    is_nginx_record = bool(service and "nginx" in service) or request is not None or status_value is not None
+    if is_nginx_record:
+        try:
+            status = int(status_value) if status_value is not None else None
+        except (TypeError, ValueError):
+            status = None
+        outcome = "failure" if status is not None and status >= 400 else "success" if status is not None else "unknown"
+        yield NormalizedEvent(
+            source="ec2",
+            timestamp=event_time or datetime.now(timezone.utc),
+            event_action="nginx_access",
+            event_outcome=outcome,
+            source_ip=str(event_ip) if event_ip is not None else None,
+            instance_id=instance_id,
+            raw={"ec2_record": record},
+            s3_key=s3_key,
+        )
+        return
+
+    action = _record_value(record, "event_action", "eventAction", "action", "event_type", "eventType")
+    outcome_value = _record_value(record, "event_outcome", "eventOutcome", "outcome")
+    outcome = str(outcome_value).lower() if outcome_value is not None else "unknown"
+    if outcome in ("failure", "failed", "error", "denied", "blocked", "false"):
+        outcome = "failure"
+    elif outcome in ("success", "succeeded", "ok", "passed", "true"):
+        outcome = "success"
+    else:
+        outcome = "unknown"
+    if isinstance(action, str) and action:
+        event_action = action.strip().lower().replace(" ", "_")
+        if event_action in ("auth_failure", "ssh_auth_failure", "login_failed", "failed_login"):
+            event_action, outcome = "auth_failure", "failure"
+    else:
+        event_action = "ec2_log"
+    yield NormalizedEvent(
+        source="ec2",
+        timestamp=event_time or datetime.now(timezone.utc),
+        event_action=event_action,
+        event_outcome=outcome,
+        source_ip=str(event_ip) if event_ip is not None else None,
+        instance_id=instance_id,
+        raw={"ec2_record": record},
+        s3_key=s3_key,
+    )
+
+
+def normalize_ec2_log_object(text: str, s3_key: str) -> Iterator[NormalizedEvent]:
+    """Normalize compressed or plain EC2 text, JSON, or JSON-lines log objects."""
+    instance_id, service = _ec2_object_context(s3_key)
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        payload = None
+    else:
+        yield from _normalize_ec2_json_record(payload, s3_key, instance_id, service)
+        return
+
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            yield _normalize_ec2_message(line, s3_key, instance_id, service)
+        else:
+            yield from _normalize_ec2_json_record(record, s3_key, instance_id, service)
+
+
 # ---------------------------------------------------------------------------
 # 3. Router: S3 object -> stream of NormalizedEvents
 # ---------------------------------------------------------------------------
@@ -300,9 +565,13 @@ def normalize_s3_object(key: str, body: bytes) -> Iterator[NormalizedEvent]:
         log.debug("skipping CloudTrail digest file: %s", key)
         return
 
-    if key.endswith(".gz"):
+    if lower.endswith(".gz"):
         body = gzip.decompress(body)
     text = body.decode("utf-8", errors="replace")
+
+    if lower.startswith(("ec2/", "simulated/ec2/")):
+        yield from normalize_ec2_log_object(text, key)
+        return
 
     # CloudTrail deliverables are JSON with a Records array
     try:
@@ -395,8 +664,12 @@ QUEUE_URL = os.getenv("SQS_LOG_EVENTS_URL")
 DB_DSN = os.getenv("DATABASE_URL")
 MAX_RECEIVE_WARN = int(os.getenv("MAX_RECEIVE_WARN", "5"))
 
-S3 = cloud_manager.get_aws_client(service_name="s3", region="us-east-1")
-SQS = cloud_manager.get_aws_client(service_name="sqs", region="us-east-1")
+@lru_cache(maxsize=1)
+def _aws_clients():
+    return (
+        cloud_manager.get_aws_client(service_name="s3", region="us-east-1"),
+        cloud_manager.get_aws_client(service_name="sqs", region="us-east-1"),
+    )
 
 
 def extract_s3_keys_from_message(msg_body: str) -> list[tuple[str, str]]:
@@ -421,7 +694,8 @@ def extract_s3_keys_from_message(msg_body: str) -> list[tuple[str, str]]:
 def process_batch(conn: psycopg.Connection) -> Counter:
     """Poll one SQS batch, normalize, persist. Returns stats."""
     stats: Counter = Counter()
-    resp = SQS.receive_message(
+    s3_client, sqs_client = _aws_clients()
+    resp = sqs_client.receive_message(
         QueueUrl=QUEUE_URL,
         MaxNumberOfMessages=10,
         WaitTimeSeconds=10,                              # long polling
@@ -443,7 +717,7 @@ def process_batch(conn: psycopg.Connection) -> Counter:
         try:
             for bucket, key in extract_s3_keys_from_message(msg["Body"]):
                 log.debug("fetching s3://%s/%s", bucket, key)
-                obj = S3.get_object(Bucket=bucket, Key=key)
+                obj = s3_client.get_object(Bucket=bucket, Key=key)
                 raw_bytes = obj["Body"].read()
 
                 events = list(normalize_s3_object(key, raw_bytes))
@@ -459,8 +733,8 @@ def process_batch(conn: psycopg.Connection) -> Counter:
                          key.rsplit("/", 1)[-1], len(raw_bytes), len(events),
                          dict(by_source), inserted, dupes, failed)
 
-            SQS.delete_message(QueueUrl=QUEUE_URL,
-                               ReceiptHandle=msg["ReceiptHandle"])
+            sqs_client.delete_message(QueueUrl=QUEUE_URL,
+                                      ReceiptHandle=msg["ReceiptHandle"])
             log.debug("message %s done in %.2fs", msg["MessageId"],
                       time.perf_counter() - t0)
         except psycopg.OperationalError:

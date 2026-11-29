@@ -1,11 +1,11 @@
 import {
   Cloud,
-  CloudCog,
   FileClock,
   HardDrive,
   KeyRound,
   PanelLeftClose,
   PanelLeftOpen,
+  ShieldAlert,
   Sparkles,
   type LucideIcon,
 } from 'lucide-react'
@@ -39,20 +39,12 @@ const navigationGroups: NavigationGroup[] = [
     ],
   },
   {
-    id: 'azure',
-    label: 'Azure',
-    name: 'Microsoft Azure',
-    icon: CloudCog,
-    links: [
-      { to: '/azure/log-sources', title: 'Azure log sources', description: 'Services to be selected', icon: CloudCog, state: 'planned' },
-    ],
-  },
-  {
     id: 'intelligence',
-    label: 'Intelligence',
-    name: 'Analysis workspace',
+    label: 'Threats',
+    name: 'Threat intelligence',
     icon: Sparkles,
     links: [
+      { to: '/analysis/threats', title: 'Threat detection', description: 'Incidents and ATT&CK', icon: ShieldAlert, state: 'live' },
       { to: '/analysis/ai', title: 'AI investigations', description: 'Evidence-based analysis', icon: Sparkles, state: 'planned' },
     ],
   },

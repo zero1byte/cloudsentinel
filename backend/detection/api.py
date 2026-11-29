@@ -151,6 +151,22 @@ def get_incident(incident_id: UUID):
     return inc
 
 
+@router.post("/incidents/{incident_id}/analysis/retry")
+def retry_incident_analysis(incident_id: UUID):
+    row = _row("""UPDATE incidents SET analysis_status = 'pending', analysis_attempts = 0,
+                    analysis_started_at = NULL, analysis_next_attempt_at = NULL, analysis_error = NULL,
+                    updated_at = now()
+                  WHERE id = %s AND status IN ('open','investigating')
+                    AND analysis_status IN ('failed','pending')
+                  RETURNING id, analysis_status""", (incident_id,))
+    if row:
+        return row
+    exists = _row("SELECT id FROM incidents WHERE id = %s", (incident_id,))
+    if not exists:
+        raise HTTPException(404, "incident not found")
+    raise HTTPException(409, "analysis can only be retried for an open pending or failed incident")
+
+
 @router.get("/incidents/{incident_id}/events")
 def incident_events(incident_id: UUID, include_raw: bool = False,
                     limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):

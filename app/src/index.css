@@ -179,6 +179,44 @@ input[type="datetime-local"] { color-scheme: dark; }
 .icon-spin { animation: icon-spin 1s linear infinite; }
 @keyframes icon-spin { to { transform: rotate(360deg); } }
 
+.button-secondary { border-color: #344356; color: #c4cfdd; background: #172131; }
+.button-secondary:hover:not(:disabled) { border-color: #4a9d8b; color: #e8f4f0; background: #1b2b35; }
+.threat-page { display: grid; gap: 18px; }
+.threat-page > .page-heading { margin-bottom: 4px; }
+.threat-page > .form-message { margin-bottom: 0; }
+.threat-refresh { gap: 8px; }
+.threat-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.threat-metric { display: grid; min-height: 135px; align-content: space-between; gap: 10px; padding: 18px; color: var(--muted); font-size: var(--font-size-small); }
+.threat-metric-icon { color: var(--accent); }
+.threat-metric-icon svg { width: 18px; height: 18px; }
+.threat-metric strong { color: #f1f3f8; font-size: 28px; font-weight: 650; letter-spacing: -.04em; }
+.threat-panel { min-width: 0; padding: 22px; }
+.threat-detail-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 18px; }
+.threat-table-scroll { overflow-x: auto; }
+.threat-table { width: 100%; border-collapse: collapse; text-align: left; }
+.threat-table th { padding: 10px 12px; border-bottom: 1px solid #2a384b; color: #8190a4; font-size: var(--font-size-micro); font-weight: 650; white-space: nowrap; }
+.threat-table td { min-width: 92px; padding: 13px 12px; border-bottom: 1px solid #222f40; color: #b7c2d0; font-size: var(--font-size-small); vertical-align: middle; }
+.threat-table tbody tr:last-child td { border-bottom: 0; }
+.threat-table td:first-child { min-width: 170px; }
+.threat-table td strong, .threat-secondary { display: block; }
+.threat-table td strong { color: #e4eaf3; font-weight: 600; }
+.threat-secondary { margin-top: 5px; color: #7f8da0; font-size: var(--font-size-micro); }
+.threat-incident-select { padding: 0; border: 0; color: #e4eaf3; background: transparent; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.threat-incident-select:hover { color: #8dd8c5; text-decoration: underline; }
+.threat-analysis { display: grid; gap: 12px; color: #b7c2d0; }
+.threat-analysis h3, .threat-analysis h4, .threat-analysis p { margin: 0; }
+.threat-analysis h3 { color: #e4eaf3; }
+.threat-analysis h4 { margin-bottom: 8px; color: #d7e0ec; }
+.threat-analysis-disclaimer { color: #e5d58b; font-size: var(--font-size-small); }
+.threat-analysis-list { display: grid; gap: 10px; margin: 0; padding-left: 22px; }
+.threat-analysis-list li p { margin-top: 5px; }
+.threat-table select { min-width: 125px; height: 34px; text-transform: capitalize; }
+.severity { display: inline-flex; padding: 4px 7px; border: 1px solid #394658; border-radius: 99px; color: #c7d0dc; font-size: var(--font-size-micro); text-transform: capitalize; white-space: nowrap; }
+.severity-critical { border-color: #743d4b; color: #ffb6bc; background: #321b25; }
+.severity-high { border-color: #735136; color: #f4c18b; background: #2d241d; }
+.severity-medium { border-color: #706535; color: #e5d58b; background: #2b291e; }
+.severity-low { border-color: #365b51; color: #a4d9c6; background: #192923; }
+
 .workspace-layout { transition: grid-template-columns .2s ease; }
 .workspace-layout.sidebar-collapsed { grid-template-columns: 72px minmax(0, 1fr); gap: 18px; }
 .sidebar.is-collapsed { padding-right: 10px; }
@@ -198,6 +236,8 @@ input[type="datetime-local"] { color-scheme: dark; }
   .workspace-layout { grid-template-columns: 220px minmax(0, 1fr); gap: 20px; }
   .sidebar { padding-right: 12px; }
   .keys-grid { grid-template-columns: 1fr; }
+  .threat-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .threat-detail-grid { grid-template-columns: 1fr; }
   .filters-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lookup-filter { grid-column: 1 / -1; }
 }
@@ -227,6 +267,8 @@ input[type="datetime-local"] { color-scheme: dark; }
   .sidebar.is-collapsed .sidebar-bottom .sidebar-link { min-width: 46px; }
   .main-content { padding: 30px 0 44px; }
   .page-heading { align-items: flex-start; }
+  .threat-panel { padding: 17px; }
+  .threat-refresh { padding: 0 10px; }
   .heading-tag, .live-tag { margin-top: 2px; font-size: var(--font-size-micro); }
   .form-panel, .accounts-panel, .filters-panel, .events-panel { padding: 17px; }
   .filters-form { grid-template-columns: 1fr 1fr; gap: 12px; }

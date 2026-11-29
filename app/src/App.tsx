@@ -5,8 +5,8 @@ import { AppLayout } from './components/AppLayout'
 import { EventsPage } from './pages/EventsPage'
 import { KeysPage } from './pages/KeysPage'
 import { AiInvestigationsPage } from './pages/AiInvestigationsPage'
-import { AzureLogSourcesPage } from './pages/AzureLogSourcesPage'
 import { S3AccessLogsPage } from './pages/S3AccessLogsPage'
+import { ThreatDetectionPage } from './pages/ThreatDetectionPage'
 import { isTheme, readTheme, type Theme } from './theme'
 
 const queryClient = new QueryClient()
@@ -32,7 +32,7 @@ function App() {
             <Route path="events" element={<Navigate to="/aws/cloudtrail" replace />} />
             <Route path="aws/cloudtrail" element={<EventsPage />} />
             <Route path="aws/s3-access-logs" element={<S3AccessLogsPage />} />
-            <Route path="azure/log-sources" element={<AzureLogSourcesPage />} />
+            <Route path="analysis/threats" element={<ThreatDetectionPage />} />
             <Route path="analysis/ai" element={<AiInvestigationsPage />} />
             <Route path="*" element={<Navigate to="/aws/cloudtrail" replace />} />
           </Route>

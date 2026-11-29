@@ -149,13 +149,28 @@ class Correlator:
                 stats["incidents_merged"] += len(others)
             updated = conn.execute("""
                 UPDATE incidents SET
-                    title = CASE WHEN analysis IS NULL THEN %(title)s ELSE title END,
+                    title = CASE WHEN signature IS DISTINCT FROM %(signature)s OR analysis IS NULL
+                                 THEN %(title)s ELSE title END,
                     severity = %(severity)s, attack_tactics = %(tactics)s::text[],
                     techniques = %(techniques)s::text[], entity = %(entity)s,
                     first_seen = %(first_seen)s, last_seen = %(last_seen)s,
                     alert_count = %(alert_count)s, signature = %(signature)s,
+                    analyzed_signature = CASE WHEN signature IS DISTINCT FROM %(signature)s
+                                              THEN NULL ELSE analyzed_signature END,
+                    analysis = CASE WHEN signature IS DISTINCT FROM %(signature)s
+                                    THEN NULL ELSE analysis END,
+                    analysis_raw = CASE WHEN signature IS DISTINCT FROM %(signature)s
+                                        THEN NULL ELSE analysis_raw END,
                     analysis_status = CASE WHEN signature IS DISTINCT FROM %(signature)s
                                            THEN 'pending' ELSE analysis_status END,
+                    analysis_started_at = CASE WHEN signature IS DISTINCT FROM %(signature)s
+                                               THEN NULL ELSE analysis_started_at END,
+                    analysis_attempts = CASE WHEN signature IS DISTINCT FROM %(signature)s
+                                             THEN 0 ELSE analysis_attempts END,
+                    analysis_next_attempt_at = CASE WHEN signature IS DISTINCT FROM %(signature)s
+                                                    THEN NULL ELSE analysis_next_attempt_at END,
+                    analysis_error = CASE WHEN signature IS DISTINCT FROM %(signature)s
+                                          THEN NULL ELSE analysis_error END,
                     updated_at = now()
                 WHERE id = %(id)s AND (signature IS DISTINCT FROM %(signature)s
                                        OR last_seen IS DISTINCT FROM %(last_seen)s

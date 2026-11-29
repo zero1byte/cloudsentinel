@@ -3,6 +3,8 @@ without waiting for real logs:   python -m detection.seed_demo   (then run the w
 
 Story: brute force on console from 203.0.113.7 -> success without MFA as 'deploy-bot' ->
 access key created for 'admin-svc' -> CloudTrail stopped.  Plus an unrelated SSH brute force.
+
+All rows are synthetic and inserted directly into the local events table; no cloud APIs are called.
 """
 from __future__ import annotations
 
@@ -45,6 +47,11 @@ def main() -> None:
         rows.append(("ec2", ts, "auth_failure", "failure", None, SSH_ATTACKER, "ip-10-0-1-23",
                      Jsonb({"syslog_line": line, "process": "sshd"}), "demo/auth.log.gz", uuid.uuid4().hex))
     with psycopg.connect(Settings.from_env().database_url) as conn:
+        conn.execute(
+            """INSERT INTO detection_state (name, value)
+               SELECT 'events_seq', COALESCE(max(seq), 0) FROM events
+               ON CONFLICT (name) DO NOTHING"""
+        )
         conn.cursor().executemany(INSERT, rows)
     print(f"inserted {len(rows)} demo events")
 

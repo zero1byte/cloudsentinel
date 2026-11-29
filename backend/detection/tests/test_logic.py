@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from backend.detection.config import Settings
 from backend.detection.correlation import cluster_alerts, summarize
-from backend.detection.rules import build_rules
+from backend.detection.rules import EventRule, ThresholdRule, build_rules
 
 S = Settings(database_url="postgresql://unused")
 RULES = {r.id: r for r in build_rules(S)}
@@ -39,6 +39,12 @@ def test_sg_open_world():
 
 def test_cloudtrail_stop_logging():
     assert RULES["CT-001"].predicate(ev("logging_disabled"))
+
+
+def test_rule_registry_returns_engine_rule_types():
+    rules = build_rules(S)
+    assert any(isinstance(rule, EventRule) for rule in rules)
+    assert any(isinstance(rule, ThresholdRule) for rule in rules)
 
 
 def alert(i, tactic, sev, minutes, user="alice", ip=None, incident=None):

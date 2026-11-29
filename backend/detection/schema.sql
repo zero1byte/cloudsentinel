@@ -35,6 +35,10 @@ CREATE TABLE IF NOT EXISTS incidents (
     analyzed_signature  TEXT,
     analysis_status     TEXT NOT NULL DEFAULT 'pending'
                         CHECK (analysis_status IN ('pending','running','done','failed')),
+    analysis_started_at TIMESTAMPTZ,
+    analysis_attempts   INT NOT NULL DEFAULT 0,
+    analysis_next_attempt_at TIMESTAMPTZ,
+    analysis_error      TEXT,
     analysis            JSONB,                           -- validated LLM output
     analysis_raw        TEXT,                            -- raw LLM response (debugging)
     analyst_feedback    TEXT,
