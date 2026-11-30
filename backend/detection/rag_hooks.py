@@ -45,6 +45,9 @@ def pending_incidents(conn, limit: int = 10) -> list[dict]:
         SELECT id FROM incidents
         WHERE status IN ('open','investigating')
           AND (signature IS DISTINCT FROM analyzed_signature OR analysis_status = 'pending')
+          AND (analysis_status <> 'failed' OR
+               (analysis_next_attempt_at IS NOT NULL
+                AND NOT starts_with(COALESCE(analysis_error, ''), 'LLM API returned HTTP 4')))
           AND analysis_attempts < 5
           AND (analysis_next_attempt_at IS NULL OR analysis_next_attempt_at <= now())
           AND (analysis_status <> 'running' OR analysis_started_at IS NULL
@@ -122,9 +125,9 @@ def _bounded_safe_value(value, max_chars: int = 1200):
 def build_context(
     conn,
     incident_id,
-    max_events: int = 50,
-    per_alert: int = 10,
-    max_alerts: int = 20,
+    max_events: int = 8,
+    per_alert: int = 2,
+    max_alerts: int = 6,
 ) -> dict:
     inc = conn.execute("SELECT id, title, severity, attack_tactics, techniques, entity, first_seen, "
                        "last_seen, signature FROM incidents WHERE id = %s", (incident_id,)).fetchone()
@@ -148,18 +151,20 @@ def build_context(
             seen.add(ev["id"])
             slim.append(_slim(ev))
     slim = sorted(slim, key=lambda e: e["time"])[-max_events:]          # newest last
+    incident = {
+        k: (v.isoformat() if hasattr(v, "isoformat") else v)
+        for k, v in inc.items() if k != "signature"
+    }
+    incident["entity"] = _bounded_safe_value(incident.get("entity"), max_chars=800)
     return {
         "signature": inc["signature"],
-        "incident": _safe_value({
-            k: (v.isoformat() if hasattr(v, "isoformat") else v)
-            for k, v in inc.items() if k != "signature"
-        }),
+        "incident": _safe_value(incident),
         # technique IDs are GROUND TRUTH from detection rules - the LLM must not invent others
         "detected_techniques": sorted({(a["technique_id"], a["technique_name"], a["tactic"]) for a in alerts if a["technique_id"]}),
         "alerts": [{"rule_id": a["rule_id"], "rule_name": a["rule_name"],
                     "description": _safe_value(a["description"]),
                     "technique_id": a["technique_id"], "severity": a["severity"], "hits": a["hit_count"],
-                    "details": _bounded_safe_value(a["details"])} for a in alerts],
+                    "details": _bounded_safe_value(a["details"], max_chars=800)} for a in alerts],
         "evidence_events": slim,
     }
 
@@ -174,13 +179,19 @@ def save_analysis(conn, incident_id, analysis: IncidentAnalysis, raw_response: s
     return row is not None
 
 
-def mark_failed(conn, incident_id, error: str, signature: str | None = None) -> None:
+def mark_failed(
+    conn,
+    incident_id,
+    error: str,
+    signature: str | None = None,
+    retryable: bool = True,
+) -> None:
     query = """UPDATE incidents SET analysis_status = 'failed', analysis_started_at = NULL,
-                    analysis_next_attempt_at = CASE WHEN analysis_attempts < 5
+                    analysis_next_attempt_at = CASE WHEN %s AND analysis_attempts < 5
                         THEN now() + make_interval(secs => LEAST(3600, 30 * power(2, analysis_attempts - 1))::int)
                         ELSE NULL END,
                     analysis_error = %s, updated_at = now() WHERE id = %s"""
-    params: tuple = (error[:1000], incident_id)
+    params: tuple = (retryable, error[:1000], incident_id)
     if signature is not None:
         query += " AND signature IS NOT DISTINCT FROM %s"
         params += (signature,)

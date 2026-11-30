@@ -43,7 +43,10 @@ account and check Groq's current model catalog before changing it.
 The RAG worker sends a bounded, redacted incident context and selected ATT&CK
 chunks to this endpoint. Event identifiers, account/user names, IP addresses,
 and asset identifiers can still be present; use only a provider approved for
-your telemetry.
+your telemetry. By default, the worker processes one incident per polling
+cycle, limits evidence and retrieved chunks, and honors the provider's
+`Retry-After` header when rate limited. Set `RAG_BATCH_SIZE` to change the
+per-cycle limit after considering your provider's rate limits.
 
 ## Initialize and ingest ATT&CK
 
@@ -84,9 +87,10 @@ For one batch:
 
 The worker claims open incidents, retrieves exact technique matches before
 semantic matches, validates the model response and its event citations, and
-saves the analysis. Failed requests retry with backoff up to five times. A
-failed analysis can be retried from the incident detail in the Threat Detection
-page after the endpoint/configuration problem is fixed.
+saves the analysis. Transient failures retry with backoff up to five times;
+permanent provider errors such as HTTP 413 require a manual retry after the
+underlying problem is fixed. A failed analysis can be retried from the incident
+detail in the Threat Detection or AI Investigations page.
 
 The incident detail endpoint returns the analysis and status. Analysis output
 is advisory; review the cited event IDs and source logs before acting.

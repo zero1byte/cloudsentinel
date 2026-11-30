@@ -1,10 +1,28 @@
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import httpx
 
 from .config import RagSettings
+
+
+def _retry_delay(response: httpx.Response, attempt: int) -> float:
+    retry_after = response.headers.get("Retry-After")
+    if retry_after:
+        try:
+            return max(0.0, float(retry_after))
+        except ValueError:
+            try:
+                retry_at = parsedate_to_datetime(retry_after)
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return min(2 ** (attempt + 1), 30)
 
 
 class OpenAICompatibleClient:
@@ -28,6 +46,7 @@ class OpenAICompatibleClient:
 
         last_error: Exception | None = None
         for attempt in range(3):
+            retry_delay = min(2 ** (attempt + 1), 30)
             try:
                 response = httpx.post(
                     endpoint,
@@ -35,8 +54,6 @@ class OpenAICompatibleClient:
                     json=payload,
                     timeout=self.settings.request_timeout_s,
                 )
-                if response.status_code == 429 or response.status_code >= 500:
-                    response.raise_for_status()
                 response.raise_for_status()
                 body = response.json()
                 content = body["choices"][0]["message"]["content"]
@@ -49,8 +66,9 @@ class OpenAICompatibleClient:
                 if exc.response.status_code != 429 and exc.response.status_code < 500:
                     raise RuntimeError(f"LLM API returned HTTP {exc.response.status_code}") from exc
                 last_error = exc
+                retry_delay = _retry_delay(exc.response, attempt)
             if attempt < 2:
-                time.sleep(2**attempt)
+                time.sleep(retry_delay)
         if last_error is None:
             raise RuntimeError("LLM request failed without an error response")
         if isinstance(last_error, httpx.HTTPStatusError):

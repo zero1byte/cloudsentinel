@@ -19,7 +19,7 @@ class RagSettings:
     model: str
     embedding_model: str = DEFAULT_EMBEDDING_MODEL
     interval_s: int = 30
-    batch_size: int = 5
+    batch_size: int = 1
     request_timeout_s: int = 90
 
     @classmethod
@@ -45,7 +45,7 @@ class RagSettings:
             model=model,
             embedding_model=os.getenv("RAG_EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL).strip(),
             interval_s=int(os.getenv("RAG_INTERVAL_S", "30")),
-            batch_size=int(os.getenv("RAG_BATCH_SIZE", "5")),
+            batch_size=int(os.getenv("RAG_BATCH_SIZE", "1")),
             request_timeout_s=int(os.getenv("RAG_REQUEST_TIMEOUT_S", "90")),
         )
         if settings.interval_s < 1:

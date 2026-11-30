@@ -45,7 +45,7 @@ const navigationGroups: NavigationGroup[] = [
     icon: Sparkles,
     links: [
       { to: '/analysis/threats', title: 'Threat detection', description: 'Incidents and ATT&CK', icon: ShieldAlert, state: 'live' },
-      { to: '/analysis/ai', title: 'AI investigations', description: 'Evidence-based analysis', icon: Sparkles, state: 'planned' },
+      { to: '/analysis/ai', title: 'AI investigations', description: 'RAG-powered incident analysis', icon: Sparkles, state: 'live' },
     ],
   },
 ]

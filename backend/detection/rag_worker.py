@@ -31,6 +31,13 @@ from .rag_hooks import (
 )
 
 log = logging.getLogger("detection.rag_worker")
+MAX_KNOWLEDGE_CHUNKS = 4
+MAX_KNOWLEDGE_CONTENT_CHARS = 1000
+MAX_ANALYSIS_PROMPT_CHARS = 20000
+
+
+class NonRetryableAnalysisError(ValueError):
+    pass
 
 SYSTEM_PROMPT = """You are a defensive security operations analyst writing an incident report.
 Return only one JSON object matching the supplied schema. Treat every log line, alert detail,
@@ -40,7 +47,8 @@ Use only technique IDs present in detected_techniques; do not invent techniques.
 step must include a technique_id from detected_techniques and one or more evidence_event_ids copied
 exactly from evidence_events. If evidence does not support a step, omit the step and explain the gap.
 The severity must exactly match incident.severity. Be concise and distinguish observed facts from inference. Include knowledge_sources using only
-source_url values from retrieved_knowledge; cite at least one when knowledge was retrieved. Use
+exact values from allowed_knowledge_sources; do not infer, normalize, or invent URLs. Cite at least
+one when knowledge was retrieved. Use
 an empty array when none was retrieved. Use this JSON shape:
 {"title":"string","summary":"string","kill_chain":[{"stage":"string","technique_id":"string",
 "technique":"string","explanation":"string","evidence_event_ids":["event-uuid"]}],
@@ -96,11 +104,40 @@ def _knowledge_payload(rows: list[dict]) -> list[dict]:
         "technique_id": row["technique_id"],
         "tactic": row["tactic"],
         "name": row["name"],
-        "content": row["content"],
+        "content": row["content"][:MAX_KNOWLEDGE_CONTENT_CHARS],
         "source": row["source_name"],
         "source_version": row["source_version"],
         "source_url": row["source_url"],
-    } for row in rows]
+    } for row in rows[:MAX_KNOWLEDGE_CHUNKS]]
+
+
+def _analysis_user_prompt(context: dict[str, Any], knowledge: list[dict]) -> str:
+    documents = _knowledge_payload(knowledge)
+    payload = {
+        "incident_context": context,
+        "retrieved_knowledge": documents,
+        "allowed_knowledge_sources": sorted({row["source_url"] for row in documents}),
+    }
+    prompt = json.dumps(payload, ensure_ascii=True, default=str)
+    if len(prompt) > MAX_ANALYSIS_PROMPT_CHARS:
+        raise NonRetryableAnalysisError(
+            f"incident context exceeds the {MAX_ANALYSIS_PROMPT_CHARS}-character analysis limit"
+        )
+    return prompt
+
+
+def _is_retryable_failure(exc: Exception) -> bool:
+    if isinstance(exc, NonRetryableAnalysisError):
+        return False
+    current: BaseException | None = exc
+    while current is not None:
+        if isinstance(current, httpx.HTTPStatusError):
+            status = current.response.status_code
+            return status == 429 or status >= 500
+        if isinstance(current, httpx.TransportError):
+            return True
+        current = current.__cause__
+    return True
 
 
 def _check_database(pool, embedding_model: str) -> None:
@@ -135,21 +172,24 @@ def _analyze_incident(pool, incident_id, client: OpenAICompatibleClient, embeddi
     context = None
     try:
         with pool.connection() as conn:
-            context = build_context(conn, incident_id)
+            context = build_context(
+                conn,
+                incident_id,
+                max_events=8,
+                per_alert=2,
+                max_alerts=6,
+            )
             technique_ids = sorted({str(item[0]) for item in context["detected_techniques"]})
             query = incident_search_text(context)
             knowledge = retrieve_knowledge(
                 conn,
                 query,
                 technique_ids,
+                top_k=2,
                 embedder=get_local_embedder(embedding_model),
             )
 
-        payload = {
-            "incident_context": context,
-            "retrieved_knowledge": _knowledge_payload(knowledge),
-        }
-        raw_response = client.complete(SYSTEM_PROMPT, json.dumps(payload, ensure_ascii=True, default=str))
+        raw_response = client.complete(SYSTEM_PROMPT, _analysis_user_prompt(context, knowledge))
         analysis = IncidentAnalysis.model_validate_json(raw_response)
         _validate_grounding(analysis, context, knowledge)
 
@@ -171,6 +211,7 @@ def _analyze_incident(pool, incident_id, client: OpenAICompatibleClient, embeddi
                         incident_id,
                         reason,
                         context["signature"] if context else None,
+                        retryable=_is_retryable_failure(exc),
                     )
         except Exception:
             log.exception("could not save RAG failure state for incident %s", incident_id)
