@@ -201,19 +201,20 @@ def ingest_bundle(bundle_path: Path, embedder: LocalEmbedder | None = None) -> i
         with pool.connection() as conn:
             with conn.transaction():
                 conn.execute("DELETE FROM attack_knowledge WHERE source_name = %s", (SOURCE_NAME,))
-                conn.executemany("""
-                    INSERT INTO attack_knowledge (
-                        chunk_key, source_name, source_version, source_url, technique_id, tactic,
-                        name, chunk_index, content, embedding_model, embedding
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
-                """, [
-                    (
-                        chunk.chunk_key, SOURCE_NAME, chunk.source_version, chunk.source_url,
-                        chunk.technique_id, chunk.tactic, chunk.name, chunk.chunk_index,
-                        chunk.content, model.model_name, _vector_text(vector),
-                    )
-                    for chunk, vector in zip(chunks, vectors, strict=True)
-                ])
+                with conn.cursor() as cur:
+                    cur.executemany("""
+                        INSERT INTO attack_knowledge (
+                            chunk_key, source_name, source_version, source_url, technique_id, tactic,
+                            name, chunk_index, content, embedding_model, embedding
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector)
+                    """, [
+                        (
+                            chunk.chunk_key, SOURCE_NAME, chunk.source_version, chunk.source_url,
+                            chunk.technique_id, chunk.tactic, chunk.name, chunk.chunk_index,
+                            chunk.content, model.model_name, _vector_text(vector),
+                        )
+                        for chunk, vector in zip(chunks, vectors, strict=True)
+                    ])
     finally:
         close_pool()
     return len(chunks)

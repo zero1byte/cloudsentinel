@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Literal, Optional
@@ -151,20 +152,64 @@ def get_incident(incident_id: UUID):
     return inc
 
 
-@router.post("/incidents/{incident_id}/analysis/retry")
-def retry_incident_analysis(incident_id: UUID):
-    row = _row("""UPDATE incidents SET analysis_status = 'pending', analysis_attempts = 0,
-                    analysis_started_at = NULL, analysis_next_attempt_at = NULL, analysis_error = NULL,
-                    updated_at = now()
-                  WHERE id = %s AND status IN ('open','investigating')
-                    AND analysis_status IN ('failed','pending')
-                  RETURNING id, analysis_status""", (incident_id,))
-    if row:
-        return row
-    exists = _row("SELECT id FROM incidents WHERE id = %s", (incident_id,))
-    if not exists:
+@router.get("/incidents/{incident_id}/analysis")
+def get_incident_analysis(incident_id: UUID):
+    row = _row("""SELECT id, status AS incident_status, analysis_status, analysis_error,
+                         analysis_attempts, analysis_next_attempt_at, analysis, updated_at
+                  FROM incidents WHERE id = %s""", (incident_id,))
+    if not row:
         raise HTTPException(404, "incident not found")
-    raise HTTPException(409, "analysis can only be retried for an open pending or failed incident")
+    return row
+
+
+@router.post("/incidents/{incident_id}/analysis", status_code=202)
+@router.post("/incidents/{incident_id}/analysis/retry", status_code=202, include_in_schema=False)
+def request_incident_analysis(incident_id: UUID):
+    row = _row("""UPDATE incidents SET analysis_status = 'pending', analyzed_signature = NULL,
+                    analysis_attempts = 0, analysis_started_at = NULL, analysis_next_attempt_at = NULL,
+                    analysis_error = NULL, analysis = NULL, analysis_raw = NULL, updated_at = now()
+                  WHERE id = %s AND status IN ('open','investigating') AND analysis_status <> 'running'
+                  RETURNING id, analysis_status, updated_at""", (incident_id,))
+    if row:
+        return {**row, "queued": True}
+    incident = _row("SELECT status, analysis_status FROM incidents WHERE id = %s", (incident_id,))
+    if not incident:
+        raise HTTPException(404, "incident not found")
+    if incident["analysis_status"] == "running":
+        raise HTTPException(409, "incident analysis is already running")
+    raise HTTPException(409, "analysis can only be queued for an open or investigating incident")
+
+
+@router.get("/rag/status")
+def rag_status():
+    with get_pool().connection() as conn:
+        vector_enabled = conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') AS enabled"
+        ).fetchone()["enabled"]
+        table_exists = conn.execute(
+            "SELECT to_regclass('attack_knowledge') IS NOT NULL AS ready"
+        ).fetchone()["ready"]
+        stats = {"knowledge_chunks": 0, "techniques": 0, "embedding_models": []}
+        if table_exists:
+            row = conn.execute("""
+                SELECT count(*) AS knowledge_chunks,
+                       count(DISTINCT technique_id) AS techniques,
+                       COALESCE(array_agg(DISTINCT embedding_model)
+                           FILTER (WHERE embedding_model IS NOT NULL), '{}') AS embedding_models
+                FROM attack_knowledge
+            """).fetchone()
+            stats = row
+    return {
+        "knowledge_ready": bool(vector_enabled and table_exists and stats["knowledge_chunks"] > 0),
+        "pgvector_enabled": vector_enabled,
+        "knowledge_table_exists": table_exists,
+        **stats,
+        "llm_configured": bool(
+            os.getenv("RAG_LLM_BASE_URL")
+            and os.getenv("RAG_LLM_MODEL")
+            and os.getenv("RAG_LLM_API_KEY")
+        ),
+    }
 
 
 @router.get("/incidents/{incident_id}/events")

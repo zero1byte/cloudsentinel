@@ -43,7 +43,8 @@ class IncidentAnalysis(BaseModel):
 def pending_incidents(conn, limit: int = 10) -> list[dict]:
     return conn.execute("""
         SELECT id FROM incidents
-        WHERE status IN ('open','investigating') AND signature IS DISTINCT FROM analyzed_signature
+        WHERE status IN ('open','investigating')
+          AND (signature IS DISTINCT FROM analyzed_signature OR analysis_status = 'pending')
           AND analysis_attempts < 5
           AND (analysis_next_attempt_at IS NULL OR analysis_next_attempt_at <= now())
           AND (analysis_status <> 'running' OR analysis_started_at IS NULL

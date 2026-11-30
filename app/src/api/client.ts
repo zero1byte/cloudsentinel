@@ -130,6 +130,27 @@ export interface ThreatIncidentDetail extends ThreatIncident {
   analysis_error?: string | null
 }
 
+export interface ThreatIncidentAnalysisStatus {
+  id: string
+  incident_status: IncidentStatus
+  analysis_status: 'pending' | 'running' | 'done' | 'failed'
+  analysis_error?: string | null
+  analysis_attempts: number
+  analysis_next_attempt_at?: string | null
+  analysis?: ThreatIncidentAnalysis | null
+  updated_at: string
+}
+
+export interface RagStatus {
+  knowledge_ready: boolean
+  pgvector_enabled: boolean
+  knowledge_table_exists: boolean
+  knowledge_chunks: number
+  techniques: number
+  embedding_models: string[]
+  llm_configured: boolean
+}
+
 export interface ThreatList<T> {
   total: number
   limit: number
@@ -238,11 +259,21 @@ export function getThreatIncident(id: string) {
   return request<ThreatIncidentDetail>(`/incidents/${encodeURIComponent(id)}`)
 }
 
-export function retryThreatIncidentAnalysis(id: string) {
-  return request<{ id: string; analysis_status: string }>(
-    `/incidents/${encodeURIComponent(id)}/analysis/retry`,
+export function getThreatIncidentAnalysis(id: string) {
+  return request<ThreatIncidentAnalysisStatus>(
+    `/incidents/${encodeURIComponent(id)}/analysis`,
+  )
+}
+
+export function requestThreatIncidentAnalysis(id: string) {
+  return request<{ id: string; analysis_status: string; queued: boolean }>(
+    `/incidents/${encodeURIComponent(id)}/analysis`,
     { method: 'POST' },
   )
+}
+
+export function getRagStatus() {
+  return request<RagStatus>('/rag/status')
 }
 
 export function getThreatSummary() {

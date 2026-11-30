@@ -3,14 +3,15 @@ import { useState } from 'react'
 import { Activity, Crosshair, RefreshCw, ShieldAlert, Siren } from 'lucide-react'
 import {
   getAttackCoverage,
-  getThreatIncident,
+  getThreatIncidentAnalysis,
   getThreatAlerts,
   getThreatIncidents,
+  getRagStatus,
   getThreatSummary,
-  retryThreatIncidentAnalysis,
+  requestThreatIncidentAnalysis,
   updateIncidentStatus,
   type IncidentStatus,
-  type ThreatIncidentDetail,
+  type ThreatIncidentAnalysisStatus,
   type ThreatIncident,
 } from '../api/client'
 
@@ -102,35 +103,48 @@ function IncidentRow({
 
 function IncidentAnalysis({
   incident,
-  onRetry,
-  retrying,
+  onRequest,
+  requesting,
 }: {
-  incident: ThreatIncidentDetail
-  onRetry: (id: string) => void
-  retrying: boolean
+  incident: ThreatIncidentAnalysisStatus
+  onRequest: (id: string) => void
+  requesting: boolean
 }) {
+  const canRequest = ['open', 'investigating'].includes(incident.incident_status)
+  const requestButton = canRequest && incident.analysis_status !== 'running' && (
+    <button
+      className="button button-secondary"
+      type="button"
+      disabled={requesting}
+      onClick={() => onRequest(incident.id)}
+    >
+      {requesting
+        ? 'Queueing…'
+        : incident.analysis
+          ? 'Re-run analysis'
+          : incident.analysis_status === 'failed'
+            ? 'Retry analysis'
+            : 'Queue analysis'}
+    </button>
+  )
+
   if (!incident.analysis) {
     return (
-      <>
+      <div className="threat-analysis">
         <p className="empty-state">Analysis status: {incident.analysis_status.replace('_', ' ')}.</p>
         {incident.analysis_error && <DataError message={incident.analysis_error} />}
-        {incident.analysis_status === 'failed' && ['open', 'investigating'].includes(incident.status) && (
-          <button
-            className="button button-secondary"
-            type="button"
-            disabled={retrying}
-            onClick={() => onRetry(incident.id)}
-          >
-            Retry analysis
-          </button>
-        )}
-      </>
+        {requestButton}
+      </div>
     )
   }
 
   const analysis = incident.analysis
   return (
     <div className="threat-analysis">
+      <div className="threat-analysis-toolbar">
+        <span>Analysis status: {incident.analysis_status.replace('_', ' ')}</span>
+        {requestButton}
+      </div>
       <p className="threat-analysis-disclaimer">AI-generated analysis; verify recommendations against the source evidence.</p>
       <h3>{analysis.title}</h3>
       <p>{analysis.summary}</p>
@@ -197,11 +211,16 @@ export function ThreatDetectionPage() {
     queryFn: getThreatSummary,
     refetchInterval: 30000,
   })
+  const ragStatusQuery = useQuery({
+    queryKey: ['rag-status'],
+    queryFn: getRagStatus,
+    refetchInterval: 30000,
+  })
   const incidentDetailQuery = useQuery({
     queryKey: ['threat-incident', selectedIncidentId],
     queryFn: () => {
       if (!selectedIncidentId) throw new Error('Select an incident to view its analysis')
-      return getThreatIncident(selectedIncidentId)
+      return getThreatIncidentAnalysis(selectedIncidentId)
     },
     enabled: selectedIncidentId !== null,
     refetchInterval: selectedIncidentId ? 30000 : false,
@@ -232,11 +251,12 @@ export function ThreatDetectionPage() {
     },
   })
   const analysisRetryMutation = useMutation({
-    mutationFn: retryThreatIncidentAnalysis,
+    mutationFn: requestThreatIncidentAnalysis,
     onSuccess: async (_result, incidentId) => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['threat-incident', incidentId] }),
         queryClient.invalidateQueries({ queryKey: ['threat-incidents'] }),
+        queryClient.invalidateQueries({ queryKey: ['rag-status'] }),
       ])
     },
   })
@@ -295,6 +315,37 @@ export function ThreatDetectionPage() {
       </div>
       {summaryQuery.isError && <DataError message={summaryQuery.error.message} />}
 
+      <section className="panel threat-panel rag-status-panel" aria-live="polite">
+        <div className="events-heading">
+          <div>
+            <p className="eyebrow">RETRIEVAL AUGMENTED GENERATION</p>
+            <h2>Knowledge base</h2>
+          </div>
+          {ragStatusQuery.data && (
+            <span className={`severity ${ragStatusQuery.data.knowledge_ready ? 'severity-low' : 'severity-medium'}`}>
+              {ragStatusQuery.data.knowledge_ready ? 'ready' : 'needs setup'}
+            </span>
+          )}
+        </div>
+        {ragStatusQuery.isPending && <p className="empty-state">Checking RAG services…</p>}
+        {ragStatusQuery.isError && <DataError message={ragStatusQuery.error.message} />}
+        {ragStatusQuery.data && (
+          <div className="rag-status-details">
+            <p>
+              {ragStatusQuery.data.knowledge_chunks.toLocaleString()} knowledge chunks across{' '}
+              {ragStatusQuery.data.techniques.toLocaleString()} techniques.
+            </p>
+            <p>
+              pgvector: {ragStatusQuery.data.pgvector_enabled ? 'enabled' : 'not enabled'} ·{' '}
+              LLM credentials: {ragStatusQuery.data.llm_configured ? 'configured' : 'not configured'}
+            </p>
+            {ragStatusQuery.data.embedding_models.length > 0 && (
+              <p>Embedding model: {ragStatusQuery.data.embedding_models.join(', ')}</p>
+            )}
+          </div>
+        )}
+      </section>
+
       <section className="panel threat-panel">
         <div className="events-heading">
           <div>
@@ -348,8 +399,8 @@ export function ThreatDetectionPage() {
           {incidentDetailQuery.data && (
             <IncidentAnalysis
               incident={incidentDetailQuery.data}
-              onRetry={(id) => analysisRetryMutation.mutate(id)}
-              retrying={analysisRetryMutation.isPending}
+              onRequest={(id) => analysisRetryMutation.mutate(id)}
+              requesting={analysisRetryMutation.isPending}
             />
           )}
         </section>
